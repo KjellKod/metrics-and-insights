@@ -1,0 +1,69 @@
+jira_metrics/cycle_time_exclusions.py
+  s_6f1fb2c0ce64e9::t_8a95fa58edbd4f 10-11,32-33,137
+  s_6f1fb2c0ce64e9::t_d6ead049ceb02d 56-57,60-65,74
+  s_6f1fb2c0ce64e9::t_0af309a60f0f03 1-4,6,9,12,34-55,58-59,66-73,75-76
+  s_6f1fb2c0ce64e9::t_c2c80f822adbb5 5,7-8,13-31,77-136,138-147
+README.md
+  s_6f1fb2c0ce64e9::t_d6ead049ceb02d 418-419
+  s_6f1fb2c0ce64e9::t_8a95fa58edbd4f 386,389-417,420-421
+  s_6f1fb2c0ce64e9::t_297fe1d269a4f3 422
+jira_metrics/cycle_time.py
+  s_6eb6120d9cc95e::t_1a1acaea2f8626 247-280,282-287,289-290,292,295-296,298-300,302-308,312-314,341,362,365
+  s_6f1fb2c0ce64e9::t_d6ead049ceb02d 200-202,217,233,244,281
+  s_6f1fb2c0ce64e9::t_8a95fa58edbd4f 10,126,350
+  s_6eb6120d9cc95e::t_a1f39b67189aa3 347
+  s_6f1fb2c0ce64e9::t_496578795a35d0 367,369
+  s_6f1fb2c0ce64e9::t_c2c80f822adbb5 6,138,146,167,194-199,212-215,219-223,226-232,235,239,241-242,351-356
+  s_6f1fb2c0ce64e9::t_0af309a60f0f03 11,207-211,333-336
+  s_56b6146330fa5f::t_58640cd0238657 245-246
+jira_metrics/filtered_delivery_time.py
+  s_6f1fb2c0ce64e9::t_496578795a35d0 200
+  s_6eb6120d9cc95e::t_a1f39b67189aa3 3-4,312,408-410,549-551,579
+  s_6eb6120d9cc95e::t_11c8843859bbcc 28-41,306,362
+  s_6f1fb2c0ce64e9::t_606f8e51c33a89 289-290,294
+jira_metrics/jira_selectors.py
+  s_6f1fb2c0ce64e9::t_606f8e51c33a89 1-4,8-20,22-25,27-34
+  s_6f1fb2c0ce64e9::t_0af309a60f0f03 21,26
+  s_6f1fb2c0ce64e9::t_d6ead049ceb02d 46
+  s_6f1fb2c0ce64e9::t_8a95fa58edbd4f 6,64,67,115,119
+  s_6eb6120d9cc95e::t_11c8843859bbcc 5,7,35-45,47-63,65-66,68-114,116-118,120-214
+tests/integration/test_cycle_time_comparison.py
+  s_6f1fb2c0ce64e9::t_d6066aedda1f5f 5,133-137,139-164
+  s_6f1fb2c0ce64e9::t_d897c7f1f3abe5 1-4,6-105,113-132,165-173,175-182
+  s_6eb6120d9cc95e::t_a1f39b67189aa3 106-112,138,174
+tests/unit/test_cycle_time_exclusions.py
+  s_6f1fb2c0ce64e9::t_97c6ae1636b5fe 10-11,34-57
+  s_6f1fb2c0ce64e9::t_1e998c3b7d39c7 1-9,12-33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "392c73f70fbc5a0850eeb341b35bb52f8d818421",
+  "prompts": {},
+  "sessions": {
+    "s_56b6146330fa5f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28778-e219-7360-867e-b2fdbe7752c7",
+        "model": "unknown"
+      },
+      "human_author": "KjellKod <kjell.hedstrom@gmail.com>"
+    },
+    "s_6eb6120d9cc95e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a28686-b643-7e02-b827-3e7179276378",
+        "model": "unknown"
+      },
+      "human_author": "KjellKod <kjell.hedstrom@gmail.com>"
+    },
+    "s_6f1fb2c0ce64e9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28686-b643-7e02-b827-3e7179276378",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "KjellKod <kjell.hedstrom@gmail.com>"
+    }
+  }
+}
