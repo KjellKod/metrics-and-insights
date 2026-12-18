@@ -92,8 +92,8 @@ def exclusion_reason(
     return None
 
 
-def _candidate_fields(settings: CycleSettings) -> list[str]:
-    fields = {"project", "assignee", "summary", "labels"}
+def _candidate_fields(settings: CycleSettings, extra_fields: tuple[str, ...] = ()) -> list[str]:
+    fields = {"project", "assignee", "summary", "labels", *extra_fields}
     if CUSTOM_FIELD_TEAM:
         fields.add(f"customfield_{CUSTOM_FIELD_TEAM}")
     if settings.fields:
@@ -116,9 +116,9 @@ class Candidate:
     exclusion: str | None = None
 
 
-def comparison_candidates(jql: str, settings: CycleSettings) -> Iterator[Candidate]:
+def comparison_candidates(jql: str, settings: CycleSettings, extra_fields: tuple[str, ...] = ()) -> Iterator[Candidate]:
     """Use one complete history for both measurement and classification."""
-    search = search_jira_issues_raw(jql, _candidate_fields(settings))
+    search = search_jira_issues_raw(jql, _candidate_fields(settings, extra_fields))
     if not search.complete:
         raise ReportError("Incomplete Jira issue search. Check Jira access and retry.")
     issues = {}

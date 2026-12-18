@@ -420,6 +420,18 @@ time zone. Timestamps with explicit offsets keep them. Compare both groups **fro
 older exports may have used truncated history. Without exclusions the original retrieval
 path and CSV schema stay unchanged.
 
+`individual.py` honors the same `CYCLE_TIME_EXCLUDE_LABELS` and `CYCLE_TIME_EXCLUDE_FIELDS`
+settings. `CYCLE_TIME_ISSUE_TYPES` does not apply to it, but an invalid value still stops the run.
+With an exclusion set, the monthly team metrics and top contributors count only the tickets that
+remain after exclusions, and the year-end summary shows each person three ways:
+
+```text
+Alex: 274 tickets, 247 points | excluded 229 tickets, 160 points | after exclusions 45 tickets, 87 points
+```
+
+With `-csv`, the existing points and tickets blocks keep all tickets, and two blocks for the tickets
+after exclusions are appended with the same rows and months.
+
 To analyze development time for selected Jira issue types:
 ```bash
 python3 jira_metrics/development_time.py --issue-types Story,Task,Bug
