@@ -204,8 +204,9 @@ def calculate_monthly_cycle_time(  # pylint: disable=too-many-locals
     Calculate cycle time metrics for tickets released within the date range.
     Uses JIRA REST API v3 via jira_utils for efficient server-side date filtering.
     """
+    project_keys = ", ".join(quote_jql(project.strip().strip("'")) for project in projects)
     jql_query = (
-        f"project in ({', '.join(quote_jql(project.strip()) for project in projects)}) AND status in (Released) "
+        f"project in ({project_keys}) AND status in (Released) "
         f"AND status changed to Released during ({start_date}, {end_date}) "
         f"AND issueType in ({', '.join(map(quote_jql, settings.issue_types))}) ORDER BY updated ASC"
     )

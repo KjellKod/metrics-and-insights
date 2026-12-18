@@ -337,5 +337,13 @@ class TestAssigneeCycleTimeAggregation(unittest.TestCase):
         self.assertEqual(len(team_assignees["Bob"]), 1)
 
 
+class TestProjectQuoting(unittest.TestCase):
+    @patch("cycle_time.get_tickets_from_jira", return_value=[])
+    def test_quoted_project_keys_in_env_are_unquoted_in_jql(self, mock_fetch):
+        calculate_monthly_cycle_time(["MOB", "'INT'", " 'DEV'"], "2026-01-01", "2026-12-31")
+        jql = mock_fetch.call_args[0][0]
+        self.assertIn('project in ("MOB", "INT", "DEV")', jql)
+
+
 if __name__ == "__main__":
     unittest.main()
