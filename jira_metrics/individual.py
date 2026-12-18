@@ -13,6 +13,8 @@ from dotenv import load_dotenv
 VERBOSE = False
 
 # pylint: disable=import-error
+from cycle_time_exclusions import Candidate, CycleSettings, comparison_candidates, read_settings
+from jira_selectors import ReportError
 from jira_utils import (
     JiraStatus,
     extract_status_timestamps,
@@ -101,8 +103,40 @@ def calculate_points(issue):
     return getattr(issue.fields, f"customfield_{CUSTOM_FIELD_STORYPOINTS}") or 0
 
 
+def fetch_candidates(jql_query, settings: CycleSettings):
+    """Fetch tickets; with exclusions on, classify each one at its completion from complete history."""
+    if not settings.compare:
+        return [Candidate(issue) for issue in get_tickets_from_jira(jql_query)]
+    extra_fields = ("status", f"customfield_{CUSTOM_FIELD_STORYPOINTS}") if CUSTOM_FIELD_STORYPOINTS else ("status",)
+    return list(comparison_candidates(jql_query, settings, extra_fields))
+
+
+def completion_time(candidate: Candidate):
+    """Most recent completion (Released, Done) from the candidate or the ticket's own history."""
+    if candidate.timestamps:
+        return candidate.timestamps[1]
+    statuses = interpret_status_timestamps(extract_status_timestamps(candidate.issue))
+    completion_timestamp = None
+    for status in [JiraStatus.RELEASED.value, JiraStatus.DONE.value]:
+        if status in statuses and statuses[status] is not None:
+            timestamp = statuses[status]
+            if completion_timestamp is None or timestamp > completion_timestamp:
+                completion_timestamp = timestamp
+    return completion_timestamp
+
+
+def describe_exclusions(settings: CycleSettings):
+    rules = [f"label={label}" for label in sorted(settings.labels)]
+    rules += [f"{rule.name}={','.join(sorted(rule.values))}" for rule in settings.fields]
+    return "; ".join(rules)
+
+
 # pylint: disable=too-many-locals
-def calculate_individual_jira_metrics(start_date, end_date, team_name=None, project_key=None):
+def calculate_individual_jira_metrics(
+    start_date, end_date, team_name=None, project_key=None, settings: CycleSettings = CycleSettings()
+):
+    """Return monthly team metrics and assignee metrics for the reported tickets, plus assignee metrics
+    for all tickets. Without exclusions the reported tickets are all tickets."""
     identifier = team_name or project_key
     print(f"\nFetching JIRA data for {team_name and 'team' or 'project'}: {identifier}")
     print(f"Period: {start_date} to {end_date}\n")
@@ -110,27 +144,23 @@ def calculate_individual_jira_metrics(start_date, end_date, team_name=None, proj
     jql_query = construct_jql(team_name, project_key, start_date, end_date)
     print(f"JQL Query: {jql_query}\n")
 
-    tickets = get_tickets_from_jira(jql_query)
+    tickets = fetch_candidates(jql_query, settings)
     if not tickets:
         print(f"No tickets found for {identifier}")
         sys.exit(1)
 
     verbose_print(f"Received {len(tickets)} tickets")
 
+    def new_assignee_metrics():
+        return defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: {"points": 0, "tickets": 0})))
+
     metrics_per_month = defaultdict(lambda: defaultdict(lambda: {"points": 0, "tickets": 0}))
-    assignee_metrics = defaultdict(lambda: defaultdict(lambda: defaultdict(lambda: {"points": 0, "tickets": 0})))
+    assignee_metrics = new_assignee_metrics()
+    all_assignee_metrics = new_assignee_metrics() if settings.compare else assignee_metrics
 
-    for _, issue in enumerate(tickets):
-        history = extract_status_timestamps(issue)
-        statuses = interpret_status_timestamps(history)
-
-        # Get the most recent completion status (Released, Done)
-        completion_timestamp = None
-        for status in [JiraStatus.RELEASED.value, JiraStatus.DONE.value]:
-            if status in statuses and statuses[status] is not None:
-                timestamp = statuses[status]
-                if completion_timestamp is None or timestamp > completion_timestamp:
-                    completion_timestamp = timestamp
+    for candidate in tickets:
+        issue = candidate.issue
+        completion_timestamp = completion_time(candidate)
 
         if not completion_timestamp:
             verbose_print(f"Warning: Issue {issue.key} does not have a completion timestamp (Released, Done).")
@@ -158,6 +188,13 @@ def calculate_individual_jira_metrics(start_date, end_date, team_name=None, proj
         month_key = completion_timestamp.strftime("%Y-%m")
         points = get_ticket_points(issue)
 
+        if settings.compare:
+            all_assignee_metrics[month_key][team][assignee]["points"] += points
+            all_assignee_metrics[month_key][team][assignee]["tickets"] += 1
+            if candidate.exclusion:
+                print(f"[EXCLUDED] {issue.key} | {team} | {month_key} | {assignee} | {candidate.exclusion}")
+                continue
+
         metrics_per_month[month_key][team]["points"] += points
         metrics_per_month[month_key][team]["tickets"] += 1
         assignee_metrics[month_key][team][assignee]["points"] += points
@@ -167,7 +204,7 @@ def calculate_individual_jira_metrics(start_date, end_date, team_name=None, proj
             f"Processed issue {issue.key}: {points} points for ({team}) {assignee} in {month_key} (Status: {issue.fields.status.name})"
         )
 
-    return metrics_per_month, assignee_metrics
+    return metrics_per_month, assignee_metrics, all_assignee_metrics
 
 
 # pylint: disable=too-many-locals
@@ -310,7 +347,15 @@ def transform_month(month):
     return f"{year} {month_abbr[int(month_str)]}"
 
 
-def write_csv(assignee_metrics, output_file):
+def _assignee_total(assignee_metrics, month, assignee, measure):
+    return sum(
+        team_data[assignee][measure] for team_data in assignee_metrics.get(month, {}).values() if assignee in team_data
+    )
+
+
+def write_csv(assignee_metrics, output_file, remaining_metrics=None):
+    """Write points and tickets per assignee and month for all tickets.
+    With exclusions on, append the same two blocks for the tickets remaining after exclusions."""
     with open(output_file, "w", newline="", encoding="utf-8") as csvfile:
         writer = csv.writer(csvfile)
 
@@ -320,39 +365,78 @@ def write_csv(assignee_metrics, output_file):
         # Transform month names
         transformed_months = [transform_month(month) for month in all_months]
 
-        # Write Points data
-        writer.writerow(["Assignee Released Points"] + transformed_months)
         all_assignees = set()
         for month_data in assignee_metrics.values():
             for team_data in month_data.values():
                 all_assignees.update(team_data.keys())
-        for assignee in sorted(all_assignees):
-            row_data = [assignee]
-            for month in all_months:
-                points = 0
-                for team_data in assignee_metrics.get(month, {}).values():
-                    if assignee in team_data:
-                        points += team_data[assignee]["points"]
-                row_data.append(points)
-            writer.writerow(row_data)
 
-        # Add a couple of blank lines for better readability
-        writer.writerow([])
-        writer.writerow([])
+        blocks = [
+            ("Assignee Released Points", assignee_metrics, "points"),
+            ("Assignee Released Tickets", assignee_metrics, "tickets"),
+        ]
+        if remaining_metrics is not None:
+            blocks += [
+                ("Assignee Released Points (after exclusions)", remaining_metrics, "points"),
+                ("Assignee Released Tickets (after exclusions)", remaining_metrics, "tickets"),
+            ]
 
-        # Write Tickets data
-        writer.writerow(["Assignee Released Tickets"] + transformed_months)
-        for assignee in sorted(all_assignees):
-            row_data = [assignee]
-            for month in all_months:
-                tickets = 0
-                for team_data in assignee_metrics.get(month, {}).values():
-                    if assignee in team_data:
-                        tickets += team_data[assignee]["tickets"]
-                row_data.append(tickets)
-            writer.writerow(row_data)
+        for index, (title, metrics, measure) in enumerate(blocks):
+            if index:
+                # Add a couple of blank lines for better readability
+                writer.writerow([])
+                writer.writerow([])
+            writer.writerow([title] + transformed_months)
+            for assignee in sorted(all_assignees):
+                writer.writerow(
+                    [assignee] + [_assignee_total(metrics, month, assignee, measure) for month in all_months]
+                )
 
     print(f"Writing individual metrics to {output_file}")
+
+
+def _person_totals(assignee_metrics):
+    tickets_per_person = defaultdict(int)
+    points_per_person = defaultdict(int)
+    for month_data in assignee_metrics.values():
+        for team_data in month_data.values():
+            for assignee, metrics in team_data.items():
+                tickets_per_person[assignee] += metrics.get("tickets", 0)
+                points_per_person[assignee] += metrics.get("points", 0)
+    return tickets_per_person, points_per_person
+
+
+def print_year_comparison(all_assignee_metrics, remaining_metrics):
+    """Year-end totals per person for all tickets, excluded tickets and tickets after exclusions."""
+    all_tickets, all_points = _person_totals(all_assignee_metrics)
+    kept_tickets, kept_points = _person_totals(remaining_metrics)
+
+    def line(label, tickets, points, kept_t, kept_p):
+        return (
+            f"{label}: {tickets} tickets, {points} points | excluded {tickets - kept_t} tickets, "
+            f"{points - kept_p} points | after exclusions {kept_t} tickets, {kept_p} points"
+        )
+
+    print("\n" + "=" * 80)
+    print("YEAR-END SUMMARY (all tickets | excluded | after exclusions)")
+    print("=" * 80)
+    print(
+        "\n"
+        + line(
+            "Total (Year)",
+            sum(all_tickets.values()),
+            sum(all_points.values()),
+            sum(kept_tickets.values()),
+            sum(kept_points.values()),
+        )
+    )
+    if all_tickets:
+        print("\nPer person:")
+        for assignee, ticket_count in sorted(all_tickets.items(), key=lambda x: x[1], reverse=True):
+            print(
+                "  " + line(assignee, ticket_count, all_points[assignee], kept_tickets[assignee], kept_points[assignee])
+            )
+    else:
+        print("\nNo tickets found for any person.")
 
 
 def print_year_summary(assignee_metrics):
@@ -393,13 +477,21 @@ def print_year_summary(assignee_metrics):
 
 def main():
     args = parse_arguments()
+    try:
+        settings = read_settings()
+    except ReportError as exc:
+        print(f"\nError: {exc}")
+        sys.exit(1)
     start_date, end_date = get_year_date_range(args.year)
 
     identifier = args.team if args.team else args.project
 
     try:
-        metrics_per_month, assignee_metrics = calculate_individual_jira_metrics(
-            start_date, end_date, team_name=args.team, project_key=args.project
+        if settings.compare:
+            print(f"Exclusions on: {describe_exclusions(settings)}")
+            print("Monthly metrics and top contributors count only tickets remaining after exclusions.")
+        metrics_per_month, assignee_metrics, all_assignee_metrics = calculate_individual_jira_metrics(
+            start_date, end_date, team_name=args.team, project_key=args.project, settings=settings
         )
 
         if not metrics_per_month:
@@ -434,11 +526,17 @@ def main():
             print(f"{i}. {contributor}: {total_tickets} tickets")
 
         # Print year-end summary
-        print_year_summary(assignee_metrics)
+        if settings.compare:
+            print_year_comparison(all_assignee_metrics, assignee_metrics)
+        else:
+            print_year_summary(assignee_metrics)
 
         if args.csv:
             csv_output_file = f"{identifier}_individual_metrics.csv"
-            write_csv(assignee_metrics, csv_output_file)
+            if settings.compare:
+                write_csv(all_assignee_metrics, csv_output_file, remaining_metrics=assignee_metrics)
+            else:
+                write_csv(assignee_metrics, csv_output_file)
         else:
             print("\nTip: Use -csv flag to generate a CSV report")
 
