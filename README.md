@@ -383,7 +383,42 @@ python3 jira_metrics/engineering_excellence.py
 To analyze cycle times:
 ```bash
 python3 jira_metrics/cycle_time.py
+python3 jira_metrics/cycle_time.py --year 2026 --individuals-month 2 -csv
 ```
+
+Cycle time runs from first code review to the latest configured completion. The report selects
+tickets currently in Released that transitioned to Released during the year. By default it includes
+Task, Bug, Story and Spike. Override the current issue types or compare work mixes with optional
+settings in your local `.env`:
+
+```dotenv
+CYCLE_TIME_ISSUE_TYPES=Task,Bug,Story,Spike
+CYCLE_TIME_EXCLUDE_LABELS=automated,dependency-update
+CUSTOM_FIELD_CATEGORY=12345
+CYCLE_TIME_EXCLUDE_FIELDS=CUSTOM_FIELD_CATEGORY:Maintenance,Automated
+```
+
+Either exclusion setting enables comparison. A ticket matches **any** listed label or single
+custom field display value at the measured completion. Matching ignores case and surrounding
+spaces. Empty fields stay included. Use an environment variable name for each numeric field ID.
+Separate additional rules with a semicolon, for example `CATEGORY:Maintenance;SOURCE:Bot`.
+Leave unused settings unset.
+
+The console lists each excluded ticket key and its first matching rule once. Monthly team,
+combined and optional assignee summaries compare ticket counts, median and average business days:
+
+```text
+Month: 2026-02 | All measured: 5 tickets, median 0.12 days, average 0.42 days | Excluded: 3 | After exclusions: 2 tickets, median 0.88 days, average 0.88 days
+```
+
+Skipped tickets contribute to neither group. With `-csv`, the original five columns of
+`cycle_times.csv` show all measured tickets. Comparison adds excluded and remaining counts
+and the remaining median and average. A group with no remaining tickets shows `N/A` times
+in the console and blank times in CSV. Comparison fetches complete changelogs and stops
+before export if retrieval is incomplete. Numeric Jira timestamps use the report's Denver
+time zone. Timestamps with explicit offsets keep them. Compare both groups **from the same run** since
+older exports may have used truncated history. Without exclusions the original retrieval
+path and CSV schema stay unchanged.
 
 To analyze development time for selected Jira issue types:
 ```bash
