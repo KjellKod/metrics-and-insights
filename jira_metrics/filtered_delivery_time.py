@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Report selected Jira ticket delivery time by completion month.
-reports active human effort for selected Jira tickets month by month for one required completion year. 
-Selection can use a label, a custom field display value, or both. When both are supplied, both must match at the same 
+reports active human effort for selected Jira tickets month by month for one required completion year.
+Selection can use a label, a custom field display value, or both. When both are supplied, both must match at the same
 historical completion timestamp.
 
 See the ../README.md for specifics or just run --help
@@ -25,6 +25,20 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from cycle_time import HOURS_TO_DAYS, SECONDS_TO_HOURS, business_time_spent_in_seconds
+from jira_selectors import (
+    FieldEvent,
+    ReportError,
+    SelectorSnapshot,
+    StatusEvent,
+    issue_fields,
+    normalize_changelog,
+    parse_csv_values,
+    parse_jira_timestamp,
+    quote_jql,
+    resolve_field_id,
+    selector_snapshot_at,
+    status_events_from_history,
+)
 from jira_utils import (
     ChangelogFetchResult,
     JiraSearchResult,
@@ -34,7 +48,6 @@ from jira_utils import (
     get_jira_status_catalog,
     search_jira_issues_raw,
 )
-
 
 CANDIDATE_CUSHION_DAYS = 2
 CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -68,10 +81,6 @@ DETAIL_COLUMNS = (
 )
 
 
-class ReportError(RuntimeError):
-    """An actionable fatal report error."""
-
-
 @dataclass(frozen=True)
 class ReportConfig:
     year: int
@@ -84,33 +93,6 @@ class ReportConfig:
     projects: tuple[str, ...] | None
     output_dir: Path
     write_csv: bool
-
-
-@dataclass(frozen=True)
-class StatusEvent:
-    timestamp: datetime
-    from_status: str
-    to_status: str
-    history_id: str
-
-
-@dataclass(frozen=True)
-class FieldEvent:
-    timestamp: datetime
-    field_name: str
-    field_id: str
-    from_value: Any
-    from_string: Any
-    to_value: Any
-    to_string: Any
-    history_id: str
-
-
-@dataclass(frozen=True)
-class SelectorSnapshot:
-    labels: frozenset[str]
-    field_value: str
-    issue_type: str
 
 
 @dataclass(frozen=True)
@@ -156,13 +138,6 @@ class SummaryRow:
     median_business_days: float
     p85_business_days: float
     data_complete: bool = True
-
-
-def parse_csv_values(value: str, option_name: str) -> list[str]:
-    values = [item.strip() for item in value.split(",")]
-    if not values or any(not item for item in values):
-        raise argparse.ArgumentTypeError(f"{option_name} must not contain empty values")
-    return values
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -222,10 +197,7 @@ When both --label and the custom field selector are supplied, both must match.
     )
     parser.add_argument(
         "--end-statuses",
-        help=(
-            "Comma-separated Jira status names that complete a measured cycle; "
-            "defaults to COMPLETION_STATUSES"
-        ),
+        help="Comma-separated Jira status names that complete a measured cycle; defaults to COMPLETION_STATUSES",
     )
     parser.add_argument("--all-projects", action="store_true", help="Search all Jira projects visible to the account")
     parser.add_argument(
@@ -291,20 +263,6 @@ def resolve_projects(args: argparse.Namespace) -> tuple[str, ...] | None:
     return tuple(projects)
 
 
-def resolve_field_id(field_id_env: str | None) -> str | None:
-    if field_id_env is None:
-        return None
-    raw = os.environ.get(field_id_env)
-    if raw is None or not raw.strip():
-        raise ReportError(
-            f"Environment variable '{field_id_env}' named by --field-id-env is not set or is empty"
-        )
-    field_id = raw.strip()
-    if not field_id.isdecimal():
-        raise ReportError(f"{field_id_env} must contain a numeric Jira custom field ID")
-    return field_id
-
-
 def build_config(args: argparse.Namespace) -> ReportConfig:
     end_statuses = args.end_statuses or get_completion_statuses()
     field_id = resolve_field_id(args.field_id_env)
@@ -322,22 +280,18 @@ def build_config(args: argparse.Namespace) -> ReportConfig:
     )
 
 
-def _quote_jql(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 def build_completion_candidate_jql(
     year: int, issue_types: frozenset[str], end_statuses: frozenset[str], projects: tuple[str, ...] | None
 ) -> str:
     start = datetime(year, 1, 1) - timedelta(days=CANDIDATE_CUSHION_DAYS)
     end = datetime(year, 12, 31) + timedelta(days=CANDIDATE_CUSHION_DAYS)
     clauses = [
-        f"issueType in ({', '.join(_quote_jql(value) for value in sorted(issue_types))})",
-        f"status CHANGED TO ({', '.join(_quote_jql(value) for value in sorted(end_statuses))}) "
+        f"issueType in ({', '.join(quote_jql(value) for value in sorted(issue_types))})",
+        f"status CHANGED TO ({', '.join(quote_jql(value) for value in sorted(end_statuses))}) "
         f'DURING ("{start:%Y-%m-%d}", "{end:%Y-%m-%d}")',
     ]
     if projects is not None:
-        clauses.insert(0, f"project in ({', '.join(_quote_jql(project) for project in projects)})")
+        clauses.insert(0, f"project in ({', '.join(quote_jql(project) for project in projects)})")
     return " AND ".join(clauses) + " ORDER BY updated ASC"
 
 
@@ -348,169 +302,14 @@ def candidate_fields(field_id: str | None) -> list[str]:
     return sorted(fields)
 
 
-def parse_jira_timestamp(value: Any) -> datetime:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        seconds = float(value) / 1000 if abs(float(value)) >= 100_000_000_000 else float(value)
-        return datetime.fromtimestamp(seconds).astimezone()
-    if not isinstance(value, str):
-        raise ValueError("unsupported Jira timestamp")
-    normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
-    parsed = datetime.fromisoformat(normalized)
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise ValueError("Jira timestamp must include a UTC offset")
-    return parsed
-
-
-def _history_sort_key(history_id: str) -> tuple[int, int | str]:
-    stripped = history_id.strip()
-    if stripped.isdecimal():
-        return (0, int(stripped))
-    return (1, stripped.casefold())
-
-
-def normalize_value(value: Any, string_value: Any = None) -> str:
-    for candidate in (string_value, value):
-        if isinstance(candidate, dict):
-            for key in ("value", "name", "key", "id"):
-                nested = candidate.get(key)
-                if nested not in (None, ""):
-                    return str(nested).strip()
-        elif candidate not in (None, ""):
-            return str(candidate).strip()
-    return ""
-
-
-def _split_label_value(value: Any, string_value: Any = None) -> frozenset[str]:
-    raw = string_value if string_value not in (None, "") else value
-    if raw in (None, ""):
-        return frozenset()
-    if isinstance(raw, list):
-        return frozenset(str(item).strip() for item in raw if str(item).strip())
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not text:
-            return frozenset()
-        separators = [",", " "]
-        for separator in separators:
-            parts = [part.strip() for part in text.split(separator) if part.strip()]
-            if len(parts) > 1:
-                return frozenset(parts)
-        return frozenset({text})
-    return frozenset({str(raw).strip()})
-
-
-def normalize_changelog(histories: list[dict[str, Any]]) -> list[FieldEvent]:
-    events: list[FieldEvent] = []
-    for history in histories:
-        history_id = str(history.get("id", ""))
-        timestamp = parse_jira_timestamp(history.get("created"))
-        items = history.get("items", [])
-        if not isinstance(items, list):
-            raise ReportError(f"Changelog history {history_id or '(unknown)'} had invalid items")
-        for item in items:
-            if not isinstance(item, dict):
-                raise ReportError(f"Changelog history {history_id or '(unknown)'} had an invalid item")
-            events.append(
-                FieldEvent(
-                    timestamp=timestamp,
-                    field_name=str(item.get("field") or ""),
-                    field_id=str(item.get("fieldId") or ""),
-                    from_value=item.get("from"),
-                    from_string=item.get("fromString"),
-                    to_value=item.get("to"),
-                    to_string=item.get("toString"),
-                    history_id=history_id,
-                )
-            )
-    events.sort(key=lambda event: (event.timestamp, _history_sort_key(event.history_id), event.field_id))
-    return events
-
-
-def _issue_fields(issue: dict[str, Any]) -> dict[str, Any]:
-    fields = issue.get("fields")
-    if not isinstance(fields, dict):
-        raise ReportError(f"Issue {issue.get('key', '(unknown)')} did not include fields")
-    return fields
-
-
 def _issue_created_timestamp(issue: dict[str, Any]) -> datetime:
-    raw_created = _issue_fields(issue).get("created")
+    raw_created = issue_fields(issue).get("created")
     if raw_created is None or (isinstance(raw_created, str) and not raw_created.strip()):
         raise ReportError(f"Issue {issue.get('key', '(unknown)')} did not include a created timestamp")
     try:
         return parse_jira_timestamp(raw_created)
     except (TypeError, ValueError, OSError) as exc:
-        raise ReportError(
-            f"Issue {issue.get('key', '(unknown)')} included an invalid created timestamp"
-        ) from exc
-
-
-def _current_labels(issue: dict[str, Any]) -> frozenset[str]:
-    labels = _issue_fields(issue).get("labels", [])
-    if not isinstance(labels, list):
-        return frozenset()
-    return frozenset(str(label).strip() for label in labels if str(label).strip())
-
-
-def _current_issue_type(issue: dict[str, Any]) -> str:
-    issue_type = _issue_fields(issue).get("issuetype", {})
-    if isinstance(issue_type, dict):
-        return str(issue_type.get("name") or "").strip()
-    return ""
-
-
-def _current_field_value(issue: dict[str, Any], field_id: str | None) -> str:
-    if field_id is None:
-        return ""
-    return normalize_value(_issue_fields(issue).get(f"customfield_{field_id}"))
-
-
-def _is_labels_event(event: FieldEvent) -> bool:
-    return event.field_name.casefold() == "labels" or event.field_id.casefold() == "labels"
-
-
-def _is_issue_type_event(event: FieldEvent) -> bool:
-    return event.field_name.casefold() == "issuetype" or event.field_id.casefold() == "issuetype"
-
-
-def _is_selected_custom_field_event(event: FieldEvent, field_id: str | None) -> bool:
-    if field_id is None:
-        return False
-    expected = f"customfield_{field_id}".casefold()
-    return event.field_id.casefold() == expected or event.field_name.casefold() == expected
-
-
-def selector_snapshot_at(
-    issue: dict[str, Any], histories: list[FieldEvent], timestamp: datetime, field_id: str | None
-) -> SelectorSnapshot:
-    labels = set(_current_labels(issue))
-    field_value = _current_field_value(issue, field_id)
-    issue_type = _current_issue_type(issue)
-    for event in reversed(histories):
-        if event.timestamp <= timestamp:
-            continue
-        if _is_labels_event(event):
-            labels = set(_split_label_value(event.from_value, event.from_string))
-        elif _is_selected_custom_field_event(event, field_id):
-            field_value = normalize_value(event.from_value, event.from_string)
-        elif _is_issue_type_event(event):
-            issue_type = normalize_value(event.from_value, event.from_string)
-    return SelectorSnapshot(frozenset(labels), field_value, issue_type)
-
-
-def _status_events(histories: list[FieldEvent]) -> list[StatusEvent]:
-    events = [
-        StatusEvent(
-            timestamp=event.timestamp,
-            from_status=normalize_value(event.from_value, event.from_string),
-            to_status=normalize_value(event.to_value, event.to_string),
-            history_id=event.history_id,
-        )
-        for event in histories
-        if event.field_name.casefold() == "status" or event.field_id.casefold() == "status"
-    ]
-    events.sort(key=lambda event: (event.timestamp, _history_sort_key(event.history_id)))
-    return events
+        raise ReportError(f"Issue {issue.get('key', '(unknown)')} included an invalid created timestamp") from exc
 
 
 def _status_key(value: str) -> str:
@@ -560,7 +359,7 @@ def reconstruct_cycles(
     end_status_keys = {_status_key(status) for status in end_statuses}
     completed_once = False
     current_completed = False
-    status_events = _status_events(histories)
+    status_events = status_events_from_history(histories)
     starts_by_status = _initial_start_candidates(status_events, start_priority, created_at)
 
     for event in status_events:
@@ -606,7 +405,9 @@ def _selector_matches(snapshot: SelectorSnapshot, config: ReportConfig) -> bool:
     return True
 
 
-def select_ticket_cycles(issue: dict[str, Any], histories: list[FieldEvent], config: ReportConfig) -> TicketResult | None:
+def select_ticket_cycles(
+    issue: dict[str, Any], histories: list[FieldEvent], config: ReportConfig
+) -> TicketResult | None:
     matching: list[tuple[CycleResult, SelectorSnapshot]] = []
     created_at = _issue_created_timestamp(issue)
     for cycle in reconstruct_cycles(
@@ -745,7 +546,9 @@ def _write_dict_csv(path: Path, columns: tuple[str, ...], rows: list[dict[str, s
             writer.writerow({column: _spreadsheet_safe_cell(row[column]) for column in columns})
 
 
-def write_outputs(summary_rows: list[SummaryRow], detail_rows: list[TicketResult], output_dir: Path, year: int) -> tuple[Path, Path]:
+def write_outputs(
+    summary_rows: list[SummaryRow], detail_rows: list[TicketResult], output_dir: Path, year: int
+) -> tuple[Path, Path]:
     output_dir.mkdir(parents=True, exist_ok=True)
     summary_path = output_dir / f"filtered_delivery_time_summary_{year}.csv"
     detail_path = output_dir / f"filtered_delivery_time_details_{year}.csv"
@@ -773,8 +576,7 @@ def validate_status_configuration(config: ReportConfig, catalog: JiraStatusCatal
         raise ReportError(f"Jira status validation was incomplete. {details}")
 
     available = {
-        _status_key(status): status
-        for status in sorted(catalog.statuses, key=lambda value: (value.casefold(), value))
+        _status_key(status): status for status in sorted(catalog.statuses, key=lambda value: (value.casefold(), value))
     }
     unknown_start = [status for status in config.start_statuses if status not in available]
     unknown_end = sorted(status for status in config.end_statuses if status not in available)
